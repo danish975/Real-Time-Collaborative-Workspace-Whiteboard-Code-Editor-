@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # MongoDB
+  # ============================================
+  mongodb:
+    image: mongo:7
+    container_name: collab-mongodb
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    volumes:
+      - mongodb_data:/data/db
+    environment:
+      MONGO_INITDB_DATABASE: collaborative-workspace
+    networks:
+      - collab-network
+
+  # ============================================
+  # Redis
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: collab-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - collab-network
+
+  # ============================================
+  # Piston (Code Execution Engine)
+  # ============================================
+  piston:
+    image: ghcr.io/engineer-man/piston
+    container_name: collab-piston
+    restart: unless-stopped
+    ports:
+      - '2000:2000'
+    tmpfs:
+      - /piston/jobs:exec,size=256M
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 128M
+    networks:
+      - collab-network
+
+  # ============================================
+  # Backend Server
+  # ============================================
+  server:
+    build:
+      context: ../../server
+      dockerfile: ../infra/docker/Dockerfile.server
+    container_name: collab-server
+    restart: unless-stopped
+    ports:
+      - '4000:4000'
+    depends_on:
+      - mongodb
+      - redis
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      CLIENT_URL: http://localhost
+      MONGODB_URI: mongodb://mongodb:27017/collaborative-workspace
+      REDIS_URL: redis://redis:6379
+      PISTON_API_URL: http://piston:2000
+      JWT_SECRET: ${JWT_SECRET:-change-this-to-a-strong-secret-in-production}
+      JWT_EXPIRES_IN: 15m
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-this-refresh-secret}
+      JWT_REFRESH_EXPIRES_IN: 7d
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-local}
+      LOCAL_STORAGE_PATH: ./uploads
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - server_uploads:/app/uploads
+    networks:
+      - collab-network
+
+  # ============================================
+  # Frontend Client
+  # ============================================
+  client:
+    build:
+      context: ../../client
+      dockerfile: ../infra/docker/Dockerfile.client
+    container_name: collab-client
+    restart: unless-stopped
+    depends_on:
+      - server
+    networks:
+      - collab-network
+
+  # ============================================
+  # Nginx Reverse Proxy
+  # ============================================
+  nginx:
+    image: nginx:alpine
+    container_name: collab-nginx
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - client
+      - server
+    networks:
+      - collab-network
+
+volumes:
+  mongodb_data:
+  redis_data:
+  server_uploads:
+
+networks:
+  collab-network:
+    driver: bridge
